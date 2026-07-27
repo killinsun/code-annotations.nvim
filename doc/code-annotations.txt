@@ -1,0 +1,252 @@
+*code-annotations.txt*   Persistent inline annotations for reading code
+
+Author:  rytake <https://github.com/killinsun>
+License: MIT
+
+==============================================================================
+CONTENTS                                            *code-annotations-contents*
+
+  1. Introduction ..................... |code-annotations-introduction|
+  2. Requirements ..................... |code-annotations-requirements|
+  3. Setup ............................ |code-annotations-setup|
+  4. Annotation kinds ................. |code-annotations-kinds|
+  5. Storage .......................... |code-annotations-storage|
+  6. Configuration .................... |code-annotations-configuration|
+  7. API .............................. |code-annotations-api|
+  8. Suggested mappings ............... |code-annotations-mappings|
+  9. Highlight groups ................. |code-annotations-highlights|
+ 10. Export for AI review ............. |code-annotations-export|
+
+==============================================================================
+1. INTRODUCTION                                 *code-annotations-introduction*
+
+code-annotations.nvim attaches notes to code without touching the source
+tree. Notes are rendered as virtual text next to the code, stored in a
+per-project sidecar JSON file, and survive restarts.
+
+The point is reading unfamiliar code: you leave "what is this?" and "check
+this later" markers where the question came up, instead of putting them in
+comments that would end up in a commit.
+
+Notes are drawn with extmarks, so they follow the line as you edit above it.
+
+==============================================================================
+2. REQUIREMENTS                                 *code-annotations-requirements*
+
+- Neovim 0.10 or later
+- Optional: a language server, for |code-annotations-kinds| symbol notes
+- Optional: telescope.nvim for the annotation picker. Without it the list
+  falls back to the |quickfix| window.
+
+==============================================================================
+3. SETUP                                               *code-annotations-setup*
+
+With lazy.nvim: >lua
+
+    {
+      "killinsun/code-annotations.nvim",
+      opts = {},
+      keys = {
+        { "<leader>an", mode = { "n", "v" }, desc = "Add annotation" },
+        { "<leader>al", desc = "List annotations" },
+      },
+    }
+<
+`setup()` must be called before use. With `opts` lazy.nvim does that for you.
+It registers autocommands that load, render and re-anchor annotations.
+
+==============================================================================
+4. ANNOTATION KINDS                                    *code-annotations-kinds*
+
+line~
+    Anchored to a line range in one file. Created by
+    |code-annotations.add_at_cursor()| and |code-annotations.add_visual()|.
+
+symbol~
+    Anchored to an LSP symbol. When the cursor is on a symbol,
+    `textDocument/definition` resolves its definition and
+    `textDocument/references` collects every reference, so one note shows up
+    at *every* place that symbol appears - across files.
+
+    This is the interesting case: annotate a variable once and the note is
+    there wherever it is used. Falls back to the definition line alone when no
+    reference-capable client is attached, and to a line annotation when no
+    language server answers at all.
+
+==============================================================================
+5. STORAGE                                           *code-annotations-storage*
+
+Annotations live outside the repository, at: >
+
+    ~/.code-annotations/<project-slug>/annotations.json
+<
+`<project-slug>` is the absolute project root with `/` replaced by `-`. The
+file is deleted automatically when the last annotation in a project is
+removed. Nothing is ever written into the project itself, so annotations never
+show up in `git status`.
+
+Use |code-annotations.show_path()| to see (and yank) the path for the current
+project.
+
+==============================================================================
+6. CONFIGURATION                               *code-annotations-configuration*
+
+>lua
+    require("code-annotations").setup({
+      store_dir = nil,
+      notify_unresolved = true,
+      render_debounce_ms = 200,
+    })
+<
+                                             *code-annotations-store_dir*
+store_dir~
+    string|nil, default `nil`
+    Override the storage directory. `nil` uses the per-project path in
+    |code-annotations-storage|. Set this to share one file across projects, or
+    to keep annotations somewhere synced.
+
+                                     *code-annotations-notify_unresolved*
+notify_unresolved~
+    boolean, default `true`
+    Notify on |BufEnter| when the buffer has unresolved annotations.
+
+                                    *code-annotations-render_debounce_ms*
+render_debounce_ms~
+    number, default `200`
+    Debounce for re-rendering after edits.
+
+==============================================================================
+7. API                                                   *code-annotations-api*
+
+Adding and removing~
+
+code-annotations.add_at_cursor()          *code-annotations.add_at_cursor()*
+    Prompt for text and annotate the current line. When the cursor sits on a
+    symbol that a language server can resolve, a symbol annotation is created
+    instead (see |code-annotations-kinds|).
+
+code-annotations.add_visual()                *code-annotations.add_visual()*
+    Prompt for text and annotate the last visual selection. Leave visual mode
+    first, so `'<` and `'>` are set (see |code-annotations-mappings|).
+
+code-annotations.delete_at_cursor()    *code-annotations.delete_at_cursor()*
+    Delete the annotation at the cursor.
+
+code-annotations.toggle_resolve_at_cursor()
+                                *code-annotations.toggle_resolve_at_cursor()*
+    Toggle resolved state. Resolved annotations stay visible but are dimmed
+    (see |code-annotations-highlights|) and excluded from
+    |code-annotations.export()|.
+
+Reading~
+
+code-annotations.hover()                          *code-annotations.hover()*
+    Show LSP hover and the annotation for the current line in one float. With
+    no annotation it behaves exactly like |vim.lsp.buf.hover()|. Useful as a
+    drop-in replacement for the `K` / hover mapping: >lua
+
+        vim.keymap.set("n", "<leader>k", function()
+          local ok, ca = pcall(require, "code-annotations")
+          if ok and ca.hover then
+            ca.hover()
+          else
+            vim.lsp.buf.hover({ border = "single" })
+          end
+        end, { buffer = args.buf, desc = "Hover + annotation" })
+<
+code-annotations.list()                            *code-annotations.list()*
+    Open all annotations in a telescope.nvim picker, or the |quickfix| window
+    when telescope is not installed.
+
+code-annotations.show_path()                  *code-annotations.show_path()*
+    Echo the sidecar path for the current project and copy it to the `+`
+    register.
+
+Queries~
+
+code-annotations.get_all()                      *code-annotations.get_all()*
+    All annotations for the current project.
+
+code-annotations.get_for_file({file})      *code-annotations.get_for_file()*
+    Annotations that render in {file}, including symbol annotations whose
+    references land there.
+
+code-annotations.get_unresolved_for_file({file})
+                                 *code-annotations.get_unresolved_for_file()*
+    As above, unresolved only.
+
+code-annotations.find_at_cursor()        *code-annotations.find_at_cursor()*
+    The annotation at the cursor, or `nil`.
+
+Export~
+
+code-annotations.export()                        *code-annotations.export()*
+    Return a list of unresolved annotations. Line annotations carry a
+    `code_snippet` field holding the annotated lines; `id` and `created_at`
+    are stripped.
+
+code-annotations.export_to_file()        *code-annotations.export_to_file()*
+    Write that list as JSON next to the sidecar file. See
+    |code-annotations-export|.
+
+Rendering and persistence~
+
+code-annotations.render({bufnr})                 *code-annotations.render()*
+code-annotations.render_all()                *code-annotations.render_all()*
+code-annotations.load()                            *code-annotations.load()*
+code-annotations.save()                            *code-annotations.save()*
+    Normally driven by autocommands; call them directly only if you build
+    something on top.
+
+==============================================================================
+8. SUGGESTED MAPPINGS                              *code-annotations-mappings*
+
+>lua
+    local ca = require("code-annotations")
+
+    vim.keymap.set("n", "<leader>an", ca.add_at_cursor,
+      { desc = "Annotate line / symbol" })
+
+    -- Leave visual mode first so '< and '> are set
+    vim.keymap.set("v", "<leader>an", function()
+      vim.api.nvim_feedkeys(
+        vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "x", false)
+      ca.add_visual()
+    end, { desc = "Annotate selection" })
+
+    vim.keymap.set("n", "<leader>ar", ca.toggle_resolve_at_cursor,
+      { desc = "Toggle resolved" })
+    vim.keymap.set("n", "<leader>ad", ca.delete_at_cursor,
+      { desc = "Delete annotation" })
+    vim.keymap.set("n", "<leader>al", ca.list, { desc = "List annotations" })
+    vim.keymap.set("n", "<leader>ax", ca.export_to_file, { desc = "Export" })
+    vim.keymap.set("n", "<leader>ap", ca.show_path, { desc = "Storage path" })
+<
+==============================================================================
+9. HIGHLIGHT GROUPS                              *code-annotations-highlights*
+
+All three link to sensible defaults and can be overridden with
+|nvim_set_hl()|.
+
+CodeAnnotationSign          Sign / prefix marker. Links to `DiagnosticWarn`.
+CodeAnnotationText          Annotation text. Links to `DiagnosticWarn`.
+CodeAnnotationResolved      Resolved annotations. Links to `Comment`.
+
+==============================================================================
+10. EXPORT FOR AI REVIEW                              *code-annotations-export*
+
+|code-annotations.export_to_file()| writes every unresolved annotation, with
+the code it points at, as JSON to: >
+
+    ~/.code-annotations/<project-slug>/export.json
+<
+Each entry has `file`, `line_start`, `line_end`, `text`, and - for line
+annotations - `code_snippet`. Because the questions carry their own context,
+the file can be handed straight to a coding agent: >
+
+    $ claude -p "Answer each question in this file" < export.json
+<
+Combined with |code-annotations.toggle_resolve_at_cursor()| this gives a plain
+read-code loop: mark what you do not understand, export, get answers, resolve.
+
+vim:tw=78:ts=8:noet:ft=help:norl:

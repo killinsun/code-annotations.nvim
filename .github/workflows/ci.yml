@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    name: stylua
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: latest
+          args: --check .
+
+  load:
+    name: load (${{ matrix.neovim }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        neovim: [stable, nightly]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.neovim }}
+
+      - name: require + setup
+        run: |
+          nvim --headless --clean \
+            --cmd "set runtimepath+=." \
+            -c "lua require('code-annotations').setup({ notify_unresolved = false })" \
+            -c "lua assert(type(require('code-annotations').list) == 'function', 'API missing')" \
+            -c "quitall!"
+
+      - name: Generate helptags
+        run: nvim --headless --clean -c "helptags doc" -c "quitall!"
